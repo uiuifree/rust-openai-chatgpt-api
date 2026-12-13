@@ -1,0 +1,61 @@
+name: Dependabot auto-merge
+
+# 中身が安全な Dependabot の PR だけに auto-merge を付け、必須のチェックが通ったら GitHub がマージする。
+# 安全 = Cargo の依存は互換の範囲の版上げか dev-dependencies だけ、actions は rust-toolchain でなく release.yml を変えないもの。
+# ほかは開いたまま残し、人が判断する。
+# ひな形の正: uiuifree/claude-config の skills/oss-release/dependabot-automerge.yml
+on: pull_request
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  automerge:
+    runs-on: ubuntu-latest
+    if: github.event.pull_request.user.login == 'dependabot[bot]'
+    steps:
+      - id: meta
+        uses: dependabot/fetch-metadata@v2
+      - name: 自動でマージしてよいかを判定する
+        id: judge
+        env:
+          DEPS: ${{ steps.meta.outputs.updated-dependencies-json }}
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.html_url }}
+        run: |
+          gh pr diff "$PR" --name-only > files.txt
+          python3 - <<'PY'
+          import json, os, re
+
+          def compat(version):
+              nums = [int(n) for n in re.findall(r"\d+", version)[:3]] + [0, 0, 0]
+              if nums[0] > 0:
+                  return (nums[0],)
+              if nums[1] > 0:
+                  return (0, nums[1])
+              return (0, 0, nums[2])
+
+          def safe(dep, files):
+              if dep["packageEcosystem"] == "github_actions":
+                  return dep["dependencyName"] != "dtolnay/rust-toolchain" and not any(f.endswith("/release.yml") for f in files)
+              if dep["packageEcosystem"] != "cargo":
+                  return False
+              if dep["dependencyType"] == "direct:development":
+                  return True
+              return bool(dep.get("prevVersion")) and bool(dep.get("newVersion")) and compat(dep["prevVersion"]) == compat(dep["newVersion"])
+
+          deps = json.loads(os.environ["DEPS"] or "[]")
+          files = open("files.txt").read().split()
+          ok = bool(deps) and all(safe(d, files) for d in deps)
+          for d in deps:
+              print(d["dependencyName"], d.get("prevVersion"), "->", d.get("newVersion"), d["dependencyType"], "safe" if safe(d, files) else "needs review")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              out.write(f"ok={'true' if ok else 'false'}\n")
+          PY
+      - name: auto-merge を付ける
+        if: steps.judge.outputs.ok == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.html_url }}
+        run: gh pr merge "$PR" --auto --squash
