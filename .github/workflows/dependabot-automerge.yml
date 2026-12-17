@@ -25,8 +25,19 @@ jobs:
           PR: ${{ github.event.pull_request.html_url }}
         run: |
           gh pr diff "$PR" --name-only > files.txt
+          gh pr view "$PR" --json commits --jq '[.commits[] | select([.authors[].login] == ["dependabot[bot]"]) | .messageBody] | join("\n")' > commits.txt
           python3 - <<'PY'
           import json, os, re
+
+          # まとめた PR では fetch-metadata が前後の版を空で返すので、Dependabot の commit の「Updates `名前` from 前 to 後」から読む
+          bumps = {}
+          for name, prev, new in re.findall(r"^Updates `([^`]+)` from (\S+) to (\S+?)\.?$", open("commits.txt").read(), re.M):
+              bumps.setdefault(name, []).append((prev, new))
+
+          def versions(dep):
+              if dep.get("prevVersion") and dep.get("newVersion"):
+                  return [(dep["prevVersion"], dep["newVersion"])]
+              return bumps.get(dep["dependencyName"], [])
 
           def compat(version):
               nums = [int(n) for n in re.findall(r"\d+", version)[:3]] + [0, 0, 0]
@@ -43,13 +54,15 @@ jobs:
                   return False
               if dep["dependencyType"] == "direct:development":
                   return True
-              return bool(dep.get("prevVersion")) and bool(dep.get("newVersion")) and compat(dep["prevVersion"]) == compat(dep["newVersion"])
+              pairs = versions(dep)
+              # プレリリースの版は Cargo の互換の範囲に入らない
+              return bool(pairs) and all("-" not in prev + new and compat(prev) == compat(new) for prev, new in pairs)
 
           deps = json.loads(os.environ["DEPS"] or "[]")
           files = open("files.txt").read().split()
           ok = bool(deps) and all(safe(d, files) for d in deps)
           for d in deps:
-              print(d["dependencyName"], d.get("prevVersion"), "->", d.get("newVersion"), d["dependencyType"], "safe" if safe(d, files) else "needs review")
+              print(d["dependencyName"], versions(d), d["dependencyType"], "safe" if safe(d, files) else "needs review")
           with open(os.environ["GITHUB_OUTPUT"], "a") as out:
               out.write(f"ok={'true' if ok else 'false'}\n")
           PY
