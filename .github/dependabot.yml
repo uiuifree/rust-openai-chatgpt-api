@@ -2,6 +2,8 @@
 version: 2
 updates:
   - package-ecosystem: cargo
+    cooldown:
+      default-days: 3
     directory: /
     schedule:
       interval: weekly
@@ -13,6 +15,8 @@ updates:
       cargo-minor-patch:
         update-types: [minor, patch]
   - package-ecosystem: github-actions
+    cooldown:
+      default-days: 3
     directory: /
     schedule:
       interval: weekly
